@@ -8,6 +8,30 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700;800&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import {
+    getFirestore, collection, addDoc, deleteDoc, doc,
+    onSnapshot, query, orderBy, serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyDmel1PW4p_Xqr5pxigmOY21ra-P0qJbKI",
+    authDomain: "laporan-keuangan-f6325.firebaseapp.com",
+    projectId: "laporan-keuangan-f6325",
+    storageBucket: "laporan-keuangan-f6325.firebasestorage.app",
+    messagingSenderId: "944527453070",
+    appId: "1:944527453070:web:da9e4578d14b535f1c92df",
+    measurementId: "G-74MRYB1CTR"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+  const txCol = collection(db, "transactions");
+
+  // Expose to the non-module app script below via window
+  window.__fb = { db, txCol, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, serverTimestamp };
+</script>
 <style>
   :root{
     --ink:#2B2640;
@@ -327,7 +351,7 @@
         </select>
         <button class="btn ghost print" id="printBtn" type="button">Cetak</button>
       </div>
-      <div class="tx-list" id="txList"></div>
+      <div class="tx-list" id="txList"><div class="empty-state">⏳ Menghubungkan ke Firestore…</div></div>
     </div>
 
     <footer>Data tersimpan sementara selama sesi ini berlangsung ✨</footer>
@@ -338,21 +362,8 @@
   const rupiah = new Intl.NumberFormat('id-ID', {style:'currency', currency:'IDR', minimumFractionDigits:0});
   const dateFmt = new Intl.DateTimeFormat('id-ID', {day:'2-digit', month:'short', year:'numeric'});
 
-  let seq = 1;
-  const nextId = () => seq++;
-
-  let transactions = [
-    {id: nextId(), date:'2026-06-01', desc:'Gaji bulan Juni', category:'Gaji', type:'pemasukan', amount:8000000},
-    {id: nextId(), date:'2026-06-03', desc:'Makan siang kantor', category:'Makan & Minum', type:'pengeluaran', amount:45000},
-    {id: nextId(), date:'2026-06-05', desc:'Bayar listrik & air', category:'Tagihan', type:'pengeluaran', amount:350000},
-    {id: nextId(), date:'2026-06-10', desc:'Belanja bulanan', category:'Belanja', type:'pengeluaran', amount:750000},
-    {id: nextId(), date:'2026-06-15', desc:'Bensin motor', category:'Transportasi', type:'pengeluaran', amount:150000},
-    {id: nextId(), date:'2026-06-20', desc:'Nonton bioskop', category:'Hiburan', type:'pengeluaran', amount:100000},
-    {id: nextId(), date:'2026-06-25', desc:'Setor reksadana', category:'Investasi', type:'pengeluaran', amount:1000000},
-    {id: nextId(), date:'2026-07-01', desc:'Gaji bulan Juli', category:'Gaji', type:'pemasukan', amount:8000000},
-    {id: nextId(), date:'2026-07-02', desc:'Proyek desain lepas', category:'Bonus / Freelance', type:'pemasukan', amount:1500000},
-    {id: nextId(), date:'2026-07-03', desc:'Makan malam keluarga', category:'Makan & Minum', type:'pengeluaran', amount:85000}
-  ];
+  // Data transaksi sekarang datang dari Firestore (realtime), bukan array statis.
+  let transactions = [];
 
   const catMeta = {
     'Gaji':            {color:'#2EC4B6', emoji:'💼'},
@@ -444,10 +455,14 @@
     }
 
     document.querySelectorAll('.tx-del').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = Number(btn.dataset.id);
-        transactions = transactions.filter(t => t.id !== id);
-        render();
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        try {
+          await window.__fb.deleteDoc(window.__fb.doc(window.__fb.db, "transactions", id));
+        } catch (err) {
+          console.error(err);
+          alert('Gagal menghapus transaksi. Cek koneksi atau Firestore Rules.');
+        }
       });
     });
 
@@ -516,7 +531,7 @@
     });
   }
 
-  document.getElementById('txForm').addEventListener('submit', (e) => {
+  document.getElementById('txForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const date = document.getElementById('txDate').value;
     const type = document.getElementById('txType').value;
@@ -526,10 +541,24 @@
 
     if (!date || !desc || !amount || amount <= 0) return;
 
-    transactions.push({id: nextId(), date, desc, category, type, amount});
-    e.target.reset();
-    document.getElementById('txDate').focus();
-    render();
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Menyimpan…';
+    try {
+      await window.__fb.addDoc(window.__fb.txCol, {
+        date, desc, category, type, amount,
+        createdAtMs: Date.now(),
+        createdAt: window.__fb.serverTimestamp()
+      });
+      e.target.reset();
+      document.getElementById('txDate').valueAsDate = new Date();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal menyimpan transaksi. Cek koneksi atau Firestore Rules.');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Simpan Transaksi';
+    }
   });
 
   searchInput.addEventListener('input', render);
@@ -538,7 +567,24 @@
 
   document.getElementById('txDate').valueAsDate = new Date();
 
-  render();
+  // ===== Firestore realtime listener =====
+  // Menunggu modul Firebase (script type="module" di <head>) siap menyediakan window.__fb
+  function waitForFirebase(cb){
+    if (window.__fb) return cb();
+    setTimeout(() => waitForFirebase(cb), 30);
+  }
+
+  waitForFirebase(() => {
+    const { db, txCol, onSnapshot, query, orderBy } = window.__fb;
+    const q = query(txCol, orderBy('date', 'asc'), orderBy('createdAtMs', 'asc'));
+    onSnapshot(q, (snapshot) => {
+      transactions = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      render();
+    }, (err) => {
+      console.error(err);
+      txList.innerHTML = '<div class="empty-state">⚠️ Gagal terhubung ke Firestore. Cek firebaseConfig &amp; Firestore Rules di console Firebase.</div>';
+    });
+  });
 })();
 </script>
 </body>
